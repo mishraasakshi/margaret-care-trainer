@@ -1,0 +1,230 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Practise with Margaret</title>
+<style>
+  :root { --ink:#22302c; --soft:#5d6b66; --line:#d9ddd6; --page:#f5f4ef; --card:#fff; --green:#2c6e5b; --rose:#a8475a; --amber:#8a5a00; }
+  * { box-sizing:border-box; }
+  body { margin:0; background:var(--page); color:var(--ink); font:17px/1.5 -apple-system, "Segoe UI", Roboto, sans-serif; }
+  main { max-width:720px; margin:0 auto; padding:28px 18px 60px; }
+  h1 { font-size:26px; margin:0 0 4px; }
+  h2 { font-size:20px; margin:0 0 10px; }
+  p { margin:0 0 12px; }
+  .soft { color:var(--soft); font-size:15px; }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:12px; padding:18px; margin-top:18px; }
+  button { font:inherit; border-radius:10px; border:1px solid var(--green); background:var(--card); color:var(--green); padding:10px 16px; cursor:pointer; }
+  button.main { background:var(--green); color:#fff; }
+  button:disabled { opacity:.5; cursor:not-allowed; }
+  button:focus-visible, input:focus-visible { outline:3px solid #8fc7b5; outline-offset:2px; }
+  #mic { width:100%; padding:16px; font-size:19px; }
+  #mic.on { background:var(--rose); border-color:var(--rose); }
+  #log { min-height:220px; max-height:46vh; overflow-y:auto; }
+  .msg { margin:0 0 12px; padding:10px 14px; border-radius:12px; max-width:85%; }
+  .msg b { display:block; font-size:13px; color:var(--soft); font-weight:600; }
+  .margaret { background:#eef3ef; }
+  .student { background:#f3ece4; margin-left:auto; }
+  .trainer { background:#fff4d9; border:1px solid #e3c67a; max-width:100%; }
+  .row { display:flex; gap:10px; flex-wrap:wrap; margin-top:12px; }
+  .row input { flex:1; min-width:200px; font:inherit; padding:10px 12px; border:1px solid var(--line); border-radius:10px; }
+  #status { min-height:26px; margin-top:10px; }
+  .error { color:var(--rose); }
+  meter { width:100%; height:16px; }
+  blockquote { margin:6px 0 0; padding-left:12px; border-left:3px solid var(--line); color:var(--soft); }
+  .area { margin-bottom:16px; }
+  [hidden] { display:none !important; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Practise with Margaret</h1>
+  <p class="soft">A safe place to practise a difficult conversation.</p>
+
+  <section class="card" id="intro">
+    <h2>Before you start</h2>
+    <p>Margaret is 82, lives in a care home and has mild memory loss. She does not want a shower today. Talk with her as you would at work.</p>
+    <p>Margaret is not a real person. An AI plays her and can make mistakes. She may still say no, and that can be a good result.</p>
+    <p class="soft">Do not say real names or details of residents. Your voice is turned into text by your browser, and the text is sent to an AI service. This app does not save recordings. You can stop at any time.</p>
+    <button class="main" id="start">Start the conversation</button>
+  </section>
+
+  <section id="talk" hidden>
+    <div class="card" id="log" aria-live="polite"></div>
+    <p id="status" class="soft"></p>
+    <button class="main" id="mic">Tap to speak</button>
+    <form class="row" id="typed">
+      <input id="text" maxlength="600" placeholder="Or type what you would say" aria-label="Type what you would say">
+      <button>Send</button>
+    </form>
+    <div class="row">
+      <button id="resume" hidden>I'm okay, continue</button>
+      <button id="finish">Finish and get feedback</button>
+      <button id="toggle">Show trainer view</button>
+    </div>
+    <div class="card" id="trainer" hidden>
+      <h2>Trainer view</h2>
+      <p>Margaret feels: <b id="mood">wary</b></p>
+      <meter id="trust" min="0" max="100" value="35" aria-label="Margaret's trust"></meter>
+      <p class="soft" id="tone">No turns yet.</p>
+      <p class="soft" id="cost"></p>
+    </div>
+  </section>
+
+  <section class="card" id="feedback" hidden>
+    <h2>Your feedback</h2>
+    <div id="areas"></div>
+    <p class="soft">Written by an AI from this conversation only. Talk it through with your trainer.</p>
+    <p class="soft" id="total"></p>
+    <button class="main" id="again">Practise again</button>
+  </section>
+</main>
+
+<script>
+const $ = id => document.getElementById(id);
+let sid = null, busy = false, listening = false, paused = false, startedAt = 0, heard = "";
+
+// ---------- server ----------
+async function post(path, body) {
+  const r = await fetch(path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body || {}) });
+  const data = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(typeof data.detail === "string" ? data.detail : "Something went wrong. Please try again.");
+  return data;
+}
+
+// ---------- Margaret's voice ----------
+function pickVoice(speaker) {
+  const all = speechSynthesis.getVoices().filter(v => v.lang.startsWith("en"));
+  const find = names => all.find(v => names.some(n => v.name.includes(n)));
+  return speaker === "margaret"
+    ? find(["Karen", "Moira", "Kate", "Serena", "Google UK English Female", "Tessa"]) || all[0]
+    : find(["Daniel", "Google UK English Male", "Samantha"]) || all[0];
+}
+function speak(text, speaker) {
+  return new Promise(done => {
+    if (!("speechSynthesis" in window)) return done();
+    speechSynthesis.cancel();
+    const u = new SpeechSynthesisUtterance(text);
+    const v = pickVoice(speaker);
+    if (v) { u.voice = v; u.lang = v.lang; }
+    u.rate = speaker === "margaret" ? 0.85 : 1;
+    u.pitch = speaker === "margaret" ? 0.9 : 1;
+    const limit = setTimeout(done, 3000 + text.length * 110);   // some browsers never report the end
+    u.onend = u.onerror = () => { clearTimeout(limit); done(); };
+    speechSynthesis.speak(u);
+  });
+}
+
+// ---------- the student's voice ----------
+const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+const rec = SR ? new SR() : null;
+if (rec) {
+  rec.lang = new URLSearchParams(location.search).get("lang") || "en-AU"; rec.continuous = true; rec.interimResults = true;
+  rec.onspeechstart = () => { if (!startedAt) startedAt = Date.now(); };
+  rec.onresult = e => {
+    heard = [...e.results].map(r => r[0].transcript).join(" ").replace(/\s+/g, " ").trim();
+    status(heard);
+  };
+  rec.onerror = e => {
+    if (e.error === "not-allowed") status("The microphone is blocked. Allow it in the browser, or type below.", true);
+    else if (e.error === "network") status("Speech recognition is not available here. Please type below.", true);
+  };
+  rec.onend = () => {
+    listening = false; draw();
+    const text = heard, secs = startedAt ? (Date.now() - startedAt) / 1000 : 0;
+    heard = ""; startedAt = 0;
+    if (!text) return;
+    const words = text.split(" ").length;
+    send(text, words >= 6 && secs > 1 ? Math.round(words / secs * 60) : null);
+  };
+}
+
+// ---------- page ----------
+function status(text, bad) { $("status").textContent = text || ""; $("status").className = bad ? "error" : "soft"; }
+function draw() {
+  $("mic").textContent = !rec ? "Voice needs Chrome or Edge. Please type below." : listening ? "Listening. Tap when you finish" : "Tap to speak";
+  $("mic").classList.toggle("on", listening);
+  $("mic").disabled = !rec || busy || paused;
+  $("text").disabled = busy || paused;
+  $("typed").querySelector("button").disabled = busy || paused;
+  $("finish").disabled = busy || listening;
+  $("resume").hidden = !paused;
+}
+function show(who, text) {
+  const d = document.createElement("div"), b = document.createElement("b");
+  d.className = "msg " + who;
+  b.textContent = { margaret: "Margaret", student: "You", trainer: "Training assistant" }[who];
+  d.append(b, text);
+  $("log").append(d); $("log").scrollTop = $("log").scrollHeight;
+  return d;
+}
+async function send(text, wpm) {
+  text = text.trim().slice(0, 600);
+  if (!text || busy || paused) return;
+  busy = true; draw(); status("Margaret is thinking...");
+  const bubble = show("student", text);
+  try {
+    const out = await post("/api/turn", { session_id: sid, text, wpm: wpm || null });
+    show(out.speaker, out.reply);
+    paused = out.paused;
+    $("mood").textContent = out.mood; $("trust").value = out.trust;
+    $("tone").textContent = (out.tone ? "Last message sounded " + out.tone + ": " : "") + out.tone_reason + (wpm ? " (" + wpm + " words a minute)" : "");
+    $("cost").textContent = "AI cost so far: $" + out.cost_usd.toFixed(5);
+    status("");
+    await speak(out.reply, out.speaker);
+  } catch (e) {
+    bubble.remove(); $("text").value = text; status(e.message, true);
+  }
+  busy = false; draw();
+}
+
+$("start").onclick = async () => {
+  $("start").disabled = true;
+  try {
+    const out = await post("/api/start");
+    sid = out.session_id; $("intro").hidden = true; $("talk").hidden = false;
+    busy = true; draw(); show("margaret", out.reply);
+    await speak(out.reply, "margaret");
+    busy = false; draw();
+  } catch (e) { alert(e.message); }
+  $("start").disabled = false;
+};
+$("mic").onclick = () => {
+  if (listening) { rec.stop(); return; }
+  speechSynthesis.cancel(); heard = ""; startedAt = 0;
+  try { rec.start(); listening = true; status("Listening..."); } catch (e) { status("Please wait a second and tap again.", true); }
+  draw();
+};
+$("typed").onsubmit = e => { e.preventDefault(); const t = $("text").value; $("text").value = ""; send(t); };
+$("resume").onclick = async () => {
+  try { await post("/api/resume", { session_id: sid }); paused = false; draw(); status("Take your time. Margaret is listening."); }
+  catch (e) { status(e.message, true); }
+};
+$("toggle").onclick = () => {
+  $("trainer").hidden = !$("trainer").hidden;
+  $("toggle").textContent = $("trainer").hidden ? "Show trainer view" : "Hide trainer view";
+};
+$("finish").onclick = async () => {
+  busy = true; draw(); status("Writing your feedback...");
+  try {
+    const f = await post("/api/feedback", { session_id: sid });
+    speechSynthesis.cancel();
+    $("areas").replaceChildren();
+    for (const [key, name] of [["communication", "Communication"], ["consent", "Consent"], ["dignity", "Dignity"]]) {
+      const d = document.createElement("div"); d.className = "area";
+      const line = (tag, text) => { const x = document.createElement(tag); x.textContent = text; d.append(x); };
+      line("h3", name); if (f[key].went_well) line("p", "Went well: " + f[key].went_well); line("p", "Try next: " + f[key].try_next);
+      if (f[key].quote) line("blockquote", "You said: \u201c" + f[key].quote + "\u201d");
+      $("areas").append(d);
+    }
+    const p = document.createElement("p"); p.textContent = "Practise this: " + f.one_thing_to_practise; $("areas").append(p);
+    $("total").textContent = f.turns + " turns. AI cost for this session: $" + f.cost_usd.toFixed(5);
+    $("talk").hidden = true; $("feedback").hidden = false;
+  } catch (e) { status(e.message, true); }
+  busy = false; draw();
+};
+$("again").onclick = () => location.reload();
+draw();
+</script>
+</body>
+</html>
